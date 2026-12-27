@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Lambda Function URL response streaming demo
+Parameters:
+  Runtime:
+    Type: String
+Resources:
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+  StreamFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: !Ref Runtime
+      Handler: index.handler
+      Role: !GetAtt ExecutionRole.Arn
+      Timeout: 10
+      Code:
+        ZipFile: |
+          const { Readable } = require('node:stream');
+          const { pipeline } = require('node:stream/promises');
+          const { setTimeout: sleep } = require('node:timers/promises');
+
+          async function* lines() {
+            for (let i = 1; i <= 3; i++) {
+              if (i > 1) await sleep(1000);
+              yield `chunk ${i}/3\n`;
+            }
+          }
+
+          exports.handler = awslambda.streamifyResponse(async (_event, responseStream) => {
+            const response = awslambda.HttpResponseStream.from(responseStream, {
+              statusCode: 200,
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Cache-Control': 'no-store'
+              }
+            });
+            await pipeline(Readable.from(lines()), response);
+          });
+  StreamLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${StreamFunction}'
+      RetentionInDays: 7
+  StreamUrl:
+    Type: AWS::Lambda::Url
+    DependsOn: StreamLogGroup
+    Properties:
+      TargetFunctionArn: !GetAtt StreamFunction.Arn
+      AuthType: NONE
+      InvokeMode: RESPONSE_STREAM
+  AllowPublicFunctionUrl:
+    Type: AWS::Lambda::Permission
+    DependsOn: StreamUrl
+    Properties:
+      FunctionName: !Ref StreamFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+  AllowPublicInvokeViaUrl:
+    Type: AWS::Lambda::Permission
+    DependsOn: StreamUrl
+    Properties:
+      FunctionName: !Ref StreamFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+Outputs:
+  FunctionUrl:
+    Value: !GetAtt StreamUrl.FunctionUrl
